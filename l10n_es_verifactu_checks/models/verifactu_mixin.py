@@ -1,7 +1,7 @@
 from lxml import etree
 
 from odoo import api, models
-from odoo.modules.module import get_resource_path
+from odoo.tools.misc import file_path
 
 
 VERIFACTU_SCHEMA_NS = "https://www2.agenciatributaria.gob.es/static_files/common/internet/dep/aplicaciones/es/aeat/tike/cont/ws/SuministroInformacion.xsd"
@@ -10,6 +10,7 @@ VERIFACTU_SCHEMA_FILE = "SuministroInformacion.xsd"
 VERIFACTU_LIST_WRAPPERS = frozenset(
     {"Destinatarios", "FacturasRectificadas", "FacturasSustituidas"}
 )
+XSD_NS = "{http://www.w3.org/2001/XMLSchema}"
 
 
 class VerifactuMixin(models.AbstractModel):
@@ -20,35 +21,66 @@ class VerifactuMixin(models.AbstractModel):
         """Load a fresh official schema tree with networking disabled."""
         parser = etree.XMLParser(no_network=True)
         return etree.parse(
-            get_resource_path(
-                "l10n_es_verifactu_checks", "data", VERIFACTU_SCHEMA_FILE
-            ),
+            file_path("l10n_es_verifactu_checks/data/%s" % VERIFACTU_SCHEMA_FILE),
             parser,
         )
 
     @api.model
-    def _get_verifactu_schema_order(self, tree, root_tag):
-        """Return the child order required by the type of the root element."""
-        xs = "{http://www.w3.org/2001/XMLSchema}"
+    def _get_verifactu_schema_orders(self, tree):
+        """Return the child order that the schema imposes on each element.
+
+        The registration is built as a Python dictionary, whose order is an
+        implementation detail of the code generating it, while the AEAT schema
+        is a sequence: the payload has to be rendered in schema order before
+        validating it.
+        """
         root = tree.getroot()
-        type_name = ""
-        for element in root.findall("%selement" % xs):
-            if element.get("name") == root_tag:
-                type_name = (element.get("type") or "").split(":")[-1]
-                break
-        order = []
-        for complex_type in root.iter("%scomplexType" % xs):
-            if complex_type.get("name") != type_name:
+        complex_types = {
+            complex_type.get("name"): complex_type
+            for complex_type in root.iter("%scomplexType" % XSD_NS)
+            if complex_type.get("name")
+        }
+        orders = {}
+        for element in root.iter("%selement" % XSD_NS):
+            name = element.get("name")
+            if not name or name in orders:
                 continue
-            for child in complex_type.iter("%selement" % xs):
-                name = child.get("name")
-                if name and child.getparent().getparent() is complex_type:
-                    order.append(name)
-            break
+            type_name = (element.get("type") or "").split(":")[-1]
+            complex_type = complex_types.get(type_name)
+            if complex_type is None:
+                complex_type = element.find("%scomplexType" % XSD_NS)
+            if complex_type is None:
+                continue
+            orders[name] = self._verifactu_schema_type_order(complex_type)
+        return orders
+
+    @api.model
+    def _verifactu_schema_type_order(self, complex_type):
+        """Collect the child element names of a complex type, in order."""
+        order = []
+        pending = list(complex_type)
+        while pending:
+            node = pending.pop(0)
+            tag = node.tag
+            if tag == "%selement" % XSD_NS:
+                if node.get("name"):
+                    order.append(node.get("name"))
+                # Use the anonymous type of the child, not its own children.
+                continue
+            if tag in ("%scomplexType" % XSD_NS, "%scomplexContent" % XSD_NS):
+                continue
+            pending = list(node) + pending
         return order
 
     @api.model
-    def _verifactu_render_element(self, parent, tag, value):
+    def _verifactu_ordered_keys(self, values, order):
+        """Schema order first, then any extra key in the payload order."""
+        return [key for key in order if key in values] + [
+            key for key in values if key not in order
+        ]
+
+    @api.model
+    def _verifactu_render_element(self, parent, tag, value, orders):
         if value is None or value is False:
             return
         qualified_tag = "{%s}%s" % (VERIFACTU_SCHEMA_NS, tag)
@@ -57,15 +89,15 @@ class VerifactuMixin(models.AbstractModel):
                 wrapper = etree.SubElement(parent, qualified_tag)
                 for item in value:
                     for key, sub_value in item.items():
-                        self._verifactu_render_element(wrapper, key, sub_value)
+                        self._verifactu_render_element(wrapper, key, sub_value, orders)
                 return
             for item in value:
-                self._verifactu_render_element(parent, tag, item)
+                self._verifactu_render_element(parent, tag, item, orders)
             return
         element = etree.SubElement(parent, qualified_tag)
         if isinstance(value, dict):
-            for key, sub_value in value.items():
-                self._verifactu_render_element(element, key, sub_value)
+            for key in self._verifactu_ordered_keys(value, orders.get(tag, [])):
+                self._verifactu_render_element(element, key, value[key], orders)
         else:
             element.text = str(value)
 
@@ -83,12 +115,9 @@ class VerifactuMixin(models.AbstractModel):
         document = etree.Element("{%s}%s" % (VERIFACTU_SCHEMA_NS, root_tag))
         values = invoice_dict[root_tag] or {}
         tree = self._get_verifactu_schema_tree()
-        schema_order = self._get_verifactu_schema_order(tree, root_tag)
-        ordered_keys = [key for key in schema_order if key in values] + [
-            key for key in values if key not in schema_order
-        ]
-        for key in ordered_keys:
-            self._verifactu_render_element(document, key, values[key])
+        orders = self._get_verifactu_schema_orders(tree)
+        for key in self._verifactu_ordered_keys(values, orders.get(root_tag, [])):
+            self._verifactu_render_element(document, key, values[key], orders)
         try:
             etree.XMLSchema(tree).assertValid(document)
         except etree.DocumentInvalid as invalid:

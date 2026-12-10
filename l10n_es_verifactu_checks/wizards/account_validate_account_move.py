@@ -9,20 +9,14 @@ class ValidateAccountMove(models.TransientModel):
     _inherit = "validate.account.move"
 
     def validate_move(self):
-        if self.env.context.get("active_model") == "account.move":
-            domain = [
-                ("id", "in", self.env.context.get("active_ids", [])),
-                ("state", "=", "draft"),
-            ]
-        elif self.env.context.get("active_model") == "account.journal":
-            domain = [
-                ("journal_id", "=", self.env.context.get("active_id")),
-                ("state", "=", "draft"),
-            ]
-        else:
+        # Since 18.0 the wizard holds the moves to post in ``move_ids``, filled
+        # by ``default_get`` from the context of the caller.
+        if self.env.context.get("active_model") not in (
+            "account.move",
+            "account.journal",
+        ):
             return super().validate_move()
-
-        moves = self.env["account.move"].search(domain).filtered("line_ids")
+        moves = self.move_ids.filtered("line_ids")
         try:
             moves._raise_verifactu_errors(moves._verifactu_preflight_errors())
             with self.env.cr.savepoint():

@@ -24,12 +24,18 @@ class AccountMove(models.Model):
             receiver_data["NombreRazon"] = receiver_data["NombreRazon"][:120]
         return receiver
 
-    def _get_verifactu_tax_dict(self, tax_line, tax_lines, operation_type):
+    def _get_verifactu_tax_dict(self, tax_line, tax_lines):
         """Odoo stores four decimals, while VERI*FACTU accepts only two."""
-        tax_dict = super()._get_verifactu_tax_dict(tax_line, tax_lines, operation_type)
+        tax_dict = super()._get_verifactu_tax_dict(tax_line, tax_lines)
         for key in ("TipoImpositivo", "TipoRecargoEquivalencia"):
-            if key in tax_dict:
-                tax_dict[key] = str(round(float(tax_dict[key]), 2))
+            value = tax_dict.get(key)
+            if value is None:
+                continue
+            rounded = round(float(value), 2)
+            # Keep the type OCA gave to the value: "TipoRecargoEquivalencia" is a
+            # float that is rounded again by ``round_by_keys``, while
+            # "TipoImpositivo" is already a string in 18.0.
+            tax_dict[key] = str(rounded) if isinstance(value, str) else rounded
         return tax_dict
 
     def _get_verifactu_developer_dict(self):

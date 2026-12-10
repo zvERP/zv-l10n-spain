@@ -25,6 +25,13 @@ invoice remains in draft. ``SuministroInformacion.xsd``, ``SuministroLR.xsd``
 and ``xmldsig-core-schema.xsd`` are included in ``data/`` and are always read
 locally. The signature schema import uses its local relative path.
 
+The registration is a Python dictionary whose key order is an implementation
+detail of ``l10n_es_verifactu_oca``, while the AEAT schema is a sequence. Before
+validating, the dictionary is therefore rendered into XML following the child
+order declared by the official schema of every element, so the validation
+reports the data problems AEAT would reject and not the order in which the
+dictionary happens to be built.
+
 Values which are safe to normalise are adjusted before building the record:
 receiver names are limited to 120 characters, operation descriptions to 500,
 tax rates to two decimals, and the mutually exclusive empty ``IDOtro`` developer

@@ -5,11 +5,11 @@ from odoo import fields
 from odoo.exceptions import UserError
 from odoo.tests import tagged
 
-from odoo.addons.l10n_es_verifactu_oca.tests.common import TestVerifactuCommon
+from .common import TestVerifactuChecksCommon
 
 
 @tagged("post_install", "-at_install")
-class TestVerifactuChecks(TestVerifactuCommon):
+class TestVerifactuChecks(TestVerifactuChecksCommon):
     def _get_warning_wizard(self, move=None):
         move = move or self.invoice
         action = move.action_post()
@@ -154,6 +154,21 @@ class TestVerifactuChecks(TestVerifactuCommon):
         self.assertTrue(developer["NIF"])
         self.assertNotIn("IDOtro", developer)
 
+    def test_tax_rate_is_rounded_to_two_decimals(self):
+        tax = self.env["account.tax"].create(
+            {
+                "name": "Test 4 decimals tax",
+                "amount": 21.1234,
+                "amount_type": "percent",
+                "type_tax_use": "sale",
+                "l10n_es_type": "sujeto",
+            }
+        )
+        tax_dict = self.invoice._get_verifactu_tax_dict(
+            {"tax": tax, "base": 100.0, "amount": 21.12}, {}
+        )
+        self.assertEqual(tax_dict["TipoImpositivo"], "21.12")
+
     def test_empty_tax_breakdown_is_rejected(self):
         self.invoice.action_post()
         payload = deepcopy(self.invoice._get_verifactu_invoice_dict())
@@ -167,6 +182,16 @@ class TestVerifactuChecks(TestVerifactuCommon):
         payload["RegistroAlta"]["FacturasRectificadas"] = []
         error = self.invoice._validate_verifactu_registro(payload)
         self.assertIn("FacturasRectificadas", error)
+
+    def test_nested_payload_keys_are_rendered_in_schema_order(self):
+        """The payload dictionary order is not the schema sequence order."""
+        self.invoice.action_post()
+        payload = deepcopy(self.invoice._get_verifactu_invoice_dict())
+        detalle = payload["RegistroAlta"]["Desglose"]["DetalleDesglose"][0]
+        reversed_detalle = dict(reversed(list(detalle.items())))
+        payload["RegistroAlta"]["Desglose"]["DetalleDesglose"] = [reversed_detalle]
+        self.assertNotEqual(list(reversed_detalle)[0], "Impuesto")
+        self.assertIsNone(self.invoice._validate_verifactu_registro(payload))
 
     def test_official_schema_is_loaded_from_this_addon(self):
         tree = self.invoice._get_verifactu_schema_tree()
