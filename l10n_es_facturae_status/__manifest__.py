@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 {
     'name': "l10n_es_facturae_status",
 
@@ -13,7 +12,7 @@
     'license': 'AGPL-3',
 
     'category': 'Uncategorized',
-    'version': '16.0.1.0.0',
+    'version': "18.0.1.0.0",
 
     # any module necessary for this one to work correctly
     'depends': ['l10n_es_facturae_face'],
